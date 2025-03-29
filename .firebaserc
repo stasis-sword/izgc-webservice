@@ -1,0 +1,13 @@
+{
+  "projects": {
+    "default": "impzone-trophies"
+  },
+  "emulators": {
+    "functions": {
+      "source": ".",
+      "predeploy": [
+        "pip install -r requirements.txt"
+      ]
+    }
+  }
+}

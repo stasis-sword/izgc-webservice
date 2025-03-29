@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Arch Nemesis Bundle Test</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .trophy {
+            border: 1px solid #ccc;
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 4px;
+        }
+        .error {
+            color: red;
+            padding: 10px;
+            border: 1px solid red;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+<body>
+    <h1>Arch Nemesis Bundle Test</h1>
+    <div id="status">Loading...</div>
+    <div id="trophies"></div>
+
+    <script>
+        async function loadBundle() {
+            try {
+                const response = await fetch('/bundles/imps_Arch_Nemesis_trophies2025.json');
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                const bundleData = await response.json();
+                
+                document.getElementById('status').innerHTML = 
+                    `Successfully loaded bundle with ${bundleData.metadata.totalDocuments} documents`;
+                
+                const trophiesDiv = document.getElementById('trophies');
+                bundleData.documents.forEach(doc => {
+                    const trophy = doc.fields;
+                    const trophyDiv = document.createElement('div');
+                    trophyDiv.className = 'trophy';
+                    trophyDiv.innerHTML = `
+                        <h3>${trophy.name}</h3>
+                        <p>Points: ${trophy.points}</p>
+                        <p>Description: ${trophy.description}</p>
+                        <p>Date Earned: ${new Date(trophy.date_earned).toLocaleString()}</p>
+                    `;
+                    trophiesDiv.appendChild(trophyDiv);
+                });
+            } catch (error) {
+                document.getElementById('status').innerHTML = 
+                    `<div class="error">Error loading bundle: ${error.message}</div>`;
+            }
+        }
+
+        // Load the bundle when the page loads
+        window.onload = loadBundle;
+    </script>
+</body>
+</html> 

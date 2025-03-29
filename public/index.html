@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>IZGC Webservice</title>
+
+    <!-- Firebase SDK -->
+    <script defer src="/__/firebase/10.8.0/firebase-app-compat.js"></script>
+    <script defer src="/__/firebase/10.8.0/firebase-auth-compat.js"></script>
+    <script defer src="/__/firebase/10.8.0/firebase-firestore-compat.js"></script>
+    <script defer src="/__/firebase/10.8.0/firebase-functions-compat.js"></script>
+    <script defer src="/__/firebase/init.js"></script>
+
+    <style media="screen">
+        body { 
+            background: #ECEFF1; 
+            color: rgba(0,0,0,0.87); 
+            font-family: Roboto, Helvetica, Arial, sans-serif; 
+            margin: 0; 
+            padding: 0; 
+        }
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .section {
+            background: white;
+            padding: 32px 24px;
+            border-radius: 3px;
+            margin-bottom: 20px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.24);
+        }
+        h1, h2 { 
+            color: #ffa100; 
+            font-weight: bold;
+            margin: 0 0 16px;
+        }
+        h1 {
+            font-size: 24px;
+        }
+        h2 {
+            font-size: 18px;
+        }
+        p { 
+            line-height: 140%; 
+            margin: 16px 0; 
+            font-size: 14px; 
+        }
+        .button { 
+            display: inline-block;
+            text-align: center; 
+            background: #039be5; 
+            text-transform: uppercase; 
+            text-decoration: none; 
+            color: white; 
+            padding: 12px 24px; 
+            border-radius: 4px; 
+            border: none;
+            cursor: pointer;
+            margin: 8px 0;
+        }
+        .button:hover {
+            background: #0288d1;
+        }
+        .button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        .hidden {
+            display: none;
+        }
+        .error {
+            color: #d32f2f;
+            margin: 8px 0;
+        }
+        .success {
+            color: #388e3c;
+            margin: 8px 0;
+        }
+        #bundle-list {
+            margin-top: 20px;
+        }
+        #bundle-list ul {
+            list-style: none;
+            padding: 0;
+        }
+        #bundle-list li {
+            margin: 8px 0;
+        }
+        #bundle-list a {
+            color: #039be5;
+            text-decoration: none;
+        }
+        #bundle-list a:hover {
+            text-decoration: underline;
+        }
+        pre {
+            background: #f5f5f5;
+            padding: 16px;
+            border-radius: 4px;
+            overflow-x: auto;
+        }
+        code {
+            font-family: monospace;
+            background: #f5f5f5;
+            padding: 2px 4px;
+            border-radius: 2px;
+        }
+        @media (max-width: 600px) {
+            .container {
+                padding: 10px;
+            }
+            .section {
+                padding: 16px;
+            }
+            body { 
+                border-top: 16px solid #ffa100; 
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <!-- Admin Section -->
+        <div class="section">
+            <h1>Admin Controls</h1>
+            
+            <!-- Login Section -->
+            <div id="loginSection">
+                <p>Please sign in to access admin controls.</p>
+                <button class="button" onclick="signIn()">Sign In with Google</button>
+            </div>
+
+            <!-- Admin Controls Section -->
+            <div id="adminSection" class="hidden">
+                <p>Welcome, <span id="userName"></span>!</p>
+                <button class="button" onclick="generateBundles()" id="generateButton">Generate Bundles</button>
+                <button class="button" onclick="signOut()">Sign Out</button>
+            </div>
+
+            <!-- Status Messages -->
+            <div id="statusMessage" class="hidden"></div>
+        </div>
+
+        <!-- Public Bundle Viewer Section -->
+        <div class="section">
+            <h2>Available Bundles</h2>
+            <p>Bundles are automatically generated for all imps' trophy collections. Each bundle is updated daily.</p>
+            <p>Bundle naming convention: <code>/bundles/imps_[ImpName]_trophies[Year].json</code></p>
+            
+            <div id="bundle-list">
+                <p>Loading available bundles...</p>
+            </div>
+
+            <h3>Example Usage</h3>
+            <p>To load a bundle in your application:</p>
+            <pre>
+const bundleResponse = await fetch('/bundles/imps_Arch_Nemesis_trophies2025.json');
+const bundleData = await bundleResponse.text();
+await firebase.firestore().loadBundle(bundleData);
+            </pre>
+        </div>
+    </div>
+
+    <script>
+        let currentUser = null;
+        const statusMessage = document.getElementById('statusMessage');
+        const loginSection = document.getElementById('loginSection');
+        const adminSection = document.getElementById('adminSection');
+        const userName = document.getElementById('userName');
+        const generateButton = document.getElementById('generateButton');
+
+        function showMessage(message, isError = false) {
+            statusMessage.textContent = message;
+            statusMessage.className = isError ? 'error' : 'success';
+            statusMessage.classList.remove('hidden');
+            setTimeout(() => {
+                statusMessage.classList.add('hidden');
+            }, 5000);
+        }
+
+        function signIn() {
+            const provider = new firebase.auth.GoogleAuthProvider();
+            firebase.auth().signInWithPopup(provider)
+                .catch(error => {
+                    console.error('Sign in error:', error);
+                    showMessage('Error signing in: ' + error.message, true);
+                });
+        }
+
+        function signOut() {
+            firebase.auth().signOut()
+                .then(() => {
+                    loginSection.classList.remove('hidden');
+                    adminSection.classList.add('hidden');
+                    showMessage('Signed out successfully');
+                })
+                .catch(error => {
+                    console.error('Sign out error:', error);
+                    showMessage('Error signing out: ' + error.message, true);
+                });
+        }
+
+        async function checkAdminStatus() {
+            try {
+                const idToken = await currentUser.getIdToken();
+                const response = await fetch('/check-admin', {
+                    method: 'GET',
+                    headers: {
+                        'Authorization': `Bearer ${idToken}`,
+                        'Content-Type': 'application/json'
+                    }
+                });
+
+                if (!response.ok) {
+                    const errorText = await response.text();
+                    console.error('Admin check failed:', errorText);
+                    throw new Error(`Admin check failed: ${response.status} ${response.statusText}`);
+                }
+
+                const result = await response.json();
+                console.log('Admin check result:', result);
+                
+                if (result.isAdmin === false || result.isAdmin === undefined) {
+                    console.log('User is not an admin');
+                    showMessage('Access denied: Admin privileges required', true);
+                    signOut();
+                    return false;
+                }
+                
+                console.log('User is an admin');
+                loginSection.classList.add('hidden');
+                adminSection.classList.remove('hidden');
+                userName.textContent = currentUser.displayName;
+                showMessage('Signed in as admin');
+                return true;
+            } catch (error) {
+                console.error('Check admin status error:', error);
+                showMessage('Error checking admin status: ' + error.message, true);
+                return false;
+            }
+        }
+
+        async function generateBundles() {
+            try {
+                generateButton.disabled = true;
+                showMessage('Generating bundles...');
+                
+                const idToken = await currentUser.getIdToken();
+                const response = await fetch('/generate-bundles', {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': `Bearer ${idToken}`,
+                        'Content-Type': 'application/json'
+                    }
+                });
+
+                if (!response.ok) {
+                    const errorText = await response.text();
+                    console.error('Bundle generation failed:', errorText);
+                    throw new Error(`Bundle generation failed: ${response.status} ${response.statusText}`);
+                }
+
+                const result = await response.json();
+                console.log('Bundle generation result:', result);
+                showMessage('Bundles generated successfully!');
+                loadBundleList();
+            } catch (error) {
+                console.error('Generate bundles error:', error);
+                showMessage('Error generating bundles: ' + error.message, true);
+            } finally {
+                generateButton.disabled = false;
+            }
+        }
+
+        async function loadBundleList() {
+            const bundleListDiv = document.getElementById('bundle-list');
+            try {
+                // Request the list of bundles
+                const response = await fetch('/api/listBundles');
+                if (!response.ok) {
+                    throw new Error(`Failed to load bundle list: ${response.status} ${response.statusText}`);
+                }
+                
+                const data = await response.json();
+                
+                if (!data.bundles || data.bundles.length === 0) {
+                    bundleListDiv.innerHTML = '<p>No bundles available yet.</p>';
+                    return;
+                }
+                
+                let html = '<ul>';
+                data.bundles.forEach(bundle => {
+                    html += `<li><a href="${bundle.path}" target="_blank">${bundle.name}</a> - ${bundle.size}</li>`;
+                });
+                html += '</ul>';
+                
+                bundleListDiv.innerHTML = html;
+            } catch (error) {
+                console.error('Load bundle list error:', error);
+                bundleListDiv.innerHTML = `<p class="error">Error loading bundle list: ${error.message}</p>`;
+            }
+        }
+
+        // Initialize Firebase on page load
+        document.addEventListener('DOMContentLoaded', function() {
+            console.log('Initializing app...');
+            
+            firebase.auth().onAuthStateChanged(async function(user) {
+                if (user) {
+                    console.log('User signed in:', user.displayName);
+                    currentUser = user;
+                    await checkAdminStatus();
+                } else {
+                    console.log('No user signed in');
+                    loginSection.classList.remove('hidden');
+                    adminSection.classList.add('hidden');
+                }
+            });
+            
+            // Load bundle list
+            loadBundleList();
+        });
+    </script>
+</body>
+</html> 
