@@ -9,8 +9,5 @@
   },
   "engines": {
     "node": "18"
-  },
-  "scripts": {
-    "set-admin": "node scripts/set-admin.js"
   }
 } 

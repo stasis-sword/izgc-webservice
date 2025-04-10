@@ -150,14 +150,12 @@
             <p>Bundles are automatically generated for all imps' trophy collections. Each bundle is updated daily.</p>
             <p>Bundle naming convention: <code>/bundles/imps_[ImpName]_trophies[Year].json</code></p>
             
-            <div id="bundle-list">
-                <p>Loading available bundles...</p>
-            </div>
+            <p><a href="/bundles.html" class="button">View Bundle Directory</a></p>
 
             <h3>Example Usage</h3>
             <p>To load a bundle in your application:</p>
             <pre>
-const bundleResponse = await fetch('/bundles/imps_Arch_Nemesis_trophies2025.json');
+const bundleResponse = await fetch('https://firebasestorage.googleapis.com/v0/b/impzone-trophies.appspot.com/o/bundles%2Fimps_Arch%20Nemesis_trophies2025.json?alt=media');
 const bundleData = await bundleResponse.text();
 await firebase.firestore().loadBundle(bundleData);
             </pre>
@@ -203,70 +201,97 @@ await firebase.firestore().loadBundle(bundleData);
                 });
         }
 
+        function updateUIForAdmin() {
+            loginSection.classList.add('hidden');
+            adminSection.classList.remove('hidden');
+            userName.textContent = currentUser.displayName;
+        }
+
+        function hideAdminControls() {
+            loginSection.classList.remove('hidden');
+            adminSection.classList.add('hidden');
+        }
+
+        // Function to check admin status
         async function checkAdminStatus() {
             try {
-                const idToken = await currentUser.getIdToken();
                 const response = await fetch('/check-admin', {
-                    method: 'GET',
                     headers: {
-                        'Authorization': `Bearer ${idToken}`,
-                        'Content-Type': 'application/json'
+                        'Authorization': `Bearer ${await firebase.auth().currentUser.getIdToken()}`
                     }
                 });
-
+                
                 if (!response.ok) {
-                    const errorText = await response.text();
-                    console.error('Admin check failed:', errorText);
-                    throw new Error(`Admin check failed: ${response.status} ${response.statusText}`);
+                    throw new Error('Failed to check admin status');
                 }
-
+                
                 const result = await response.json();
-                console.log('Admin check result:', result);
+                isAdmin = result.isAdmin;
                 
-                if (result.isAdmin === false || result.isAdmin === undefined) {
-                    console.log('User is not an admin');
-                    showMessage('Access denied: Admin privileges required', true);
-                    signOut();
-                    return false;
+                if (isAdmin) {
+                    updateUIForAdmin();
+                } else {
+                    showMessage('You do not have admin privileges', true);
+                    hideAdminControls();
                 }
-                
-                console.log('User is an admin');
-                loginSection.classList.add('hidden');
-                adminSection.classList.remove('hidden');
-                userName.textContent = currentUser.displayName;
-                showMessage('Signed in as admin');
-                return true;
             } catch (error) {
-                console.error('Check admin status error:', error);
+                console.error('Error checking admin status:', error);
+                isAdmin = false;
                 showMessage('Error checking admin status: ' + error.message, true);
-                return false;
+                hideAdminControls();
             }
         }
 
+        // Function to generate bundles
         async function generateBundles() {
             try {
                 generateButton.disabled = true;
                 showMessage('Generating bundles...');
                 
-                const idToken = await currentUser.getIdToken();
-                const response = await fetch('/generate-bundles', {
+                const currentYear = new Date().getFullYear();
+                console.log(`Starting bundle generation for year ${currentYear}...`);
+                
+                // Get the current user's ID token
+                const idToken = await firebase.auth().currentUser.getIdToken();
+                
+                // Use the Express API endpoint
+                const response = await fetch('/api/generate-bundles', {
                     method: 'POST',
                     headers: {
+                        'Content-Type': 'application/json',
                         'Authorization': `Bearer ${idToken}`,
-                        'Content-Type': 'application/json'
-                    }
+                        'Accept': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        year: currentYear
+                    })
                 });
-
+                
                 if (!response.ok) {
                     const errorText = await response.text();
                     console.error('Bundle generation failed:', errorText);
-                    throw new Error(`Bundle generation failed: ${response.status} ${response.statusText}`);
+                    console.error('Response status:', response.status);
+                    console.error('Response headers:', [...response.headers.entries()]);
+                    
+                    if (response.status === 401) {
+                        throw new Error('Authentication failed. Please sign in again.');
+                    }
+                    
+                    if (response.status === 0) {
+                        throw new Error('CORS error: Unable to access the function. Please check the CORS configuration.');
+                    }
+                    
+                    throw new Error(`Failed to generate bundles: ${response.status} ${response.statusText}`);
                 }
-
+                
                 const result = await response.json();
                 console.log('Bundle generation result:', result);
-                showMessage('Bundles generated successfully!');
-                loadBundleList();
+                
+                if (result.success) {
+                    showMessage(`Successfully generated ${result.bundlesGenerated} bundles`);
+                } else {
+                    throw new Error(result.error || 'Failed to generate bundles');
+                }
             } catch (error) {
                 console.error('Generate bundles error:', error);
                 showMessage('Error generating bundles: ' + error.message, true);
@@ -276,32 +301,9 @@ await firebase.firestore().loadBundle(bundleData);
         }
 
         async function loadBundleList() {
-            const bundleListDiv = document.getElementById('bundle-list');
-            try {
-                // Request the list of bundles
-                const response = await fetch('/api/listBundles');
-                if (!response.ok) {
-                    throw new Error(`Failed to load bundle list: ${response.status} ${response.statusText}`);
-                }
-                
-                const data = await response.json();
-                
-                if (!data.bundles || data.bundles.length === 0) {
-                    bundleListDiv.innerHTML = '<p>No bundles available yet.</p>';
-                    return;
-                }
-                
-                let html = '<ul>';
-                data.bundles.forEach(bundle => {
-                    html += `<li><a href="${bundle.path}" target="_blank">${bundle.name}</a> - ${bundle.size}</li>`;
-                });
-                html += '</ul>';
-                
-                bundleListDiv.innerHTML = html;
-            } catch (error) {
-                console.error('Load bundle list error:', error);
-                bundleListDiv.innerHTML = `<p class="error">Error loading bundle list: ${error.message}</p>`;
-            }
+            // We now use the new bundles.html page to display bundles
+            console.log('Bundle listing moved to /bundles.html');
+            return;
         }
 
         // Initialize Firebase on page load

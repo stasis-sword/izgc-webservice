@@ -28,4 +28,5 @@ public/bundles
 .firebase/
 firebase-debug.log
 firebase-debug.*.log
-imp_tools
+functions/public/bundles/*.json
+service-account-key.json

@@ -22,8 +22,38 @@ app.use(cors({
 // Parse JSON bodies
 app.use(express.json());
 
-// imp_tools API endpoint
-const IMP_TOOLS_API = process.env.IMP_TOOLS_API || 'https://imp-tools-service-xxxxxxxxxxxx-uc.a.run.app';
+// set with `firebase functions:config:set` in CLI
+// TODO: set up loading from local env for emulators
+const IMP_TOOLS_API = functions.config().imp_tools?.api;
+const PROJECT_ID = functions.config().project?.id;
+
+// Helper function to format file size
+function formatFileSize(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    else if (bytes < 1048576) return (bytes / 1024).toFixed(2) + ' KB';
+    else return (bytes / 1048576).toFixed(2) + ' MB';
+}
+
+// Helper function to verify admin status
+async function verifyAdminToken(idToken) {
+    try {
+        const decodedToken = await admin.auth().verifyIdToken(idToken);
+        return {
+            success: true,
+            isAdmin: decodedToken.admin || false,
+            user: decodedToken,
+            message: decodedToken.admin ? "User is an admin" : "User is not an admin"
+        };
+    } catch (error) {
+        console.error('Error verifying admin token:', error);
+        return {
+            success: false,
+            isAdmin: false,
+            user: null,
+            message: "Invalid authentication token"
+        };
+    }
+}
 
 // Middleware to verify admin status
 const verifyAdmin = async (req, res, next) => {
@@ -34,24 +64,27 @@ const verifyAdmin = async (req, res, next) => {
         }
 
         const idToken = authHeader.split('Bearer ')[1];
-        const decodedToken = await admin.auth().verifyIdToken(idToken);
+        const result = await verifyAdminToken(idToken);
         
-        // Check if user has admin claim
-        if (!decodedToken.admin) {
-            console.log(`User ${decodedToken.email} attempted admin action but is not an admin`);
+        if (!result.success) {
+            return res.status(401).json({ error: result.message });
+        }
+        
+        if (!result.isAdmin) {
+            console.log(`User ${result.user.email} attempted admin action but is not an admin`);
             return res.status(403).json({ error: 'User is not an admin' });
         }
 
-        req.user = decodedToken;
+        req.user = result.user;
         next();
     } catch (error) {
-        console.error('Error verifying admin:', error);
+        console.error('Error in verifyAdmin middleware:', error);
         res.status(401).json({ error: 'Invalid authentication token' });
     }
 };
 
-// Setup initial admin user
-app.post('/setupInitialAdmin', verifyAdmin, async (req, res) => {
+// Add admin user
+app.post('/api/add-admin', verifyAdmin, async (req, res) => {
     try {
         const { email } = req.body;
         if (!email) {
@@ -69,7 +102,7 @@ app.post('/setupInitialAdmin', verifyAdmin, async (req, res) => {
 });
 
 // List all admin users
-app.get('/listAdmins', verifyAdmin, async (req, res) => {
+app.get('/api/list-admins', verifyAdmin, async (req, res) => {
     try {
         const users = await admin.auth().listUsers();
         const adminUsers = users.users
@@ -87,96 +120,257 @@ app.get('/listAdmins', verifyAdmin, async (req, res) => {
     }
 });
 
+// List bundles from Firebase Storage
+app.get('/api/list-bundles', async (req, res) => {
+    try {
+        console.log('listBundles endpoint called - checking for bundle files in Storage');
+        
+        // Get a reference to the storage bucket
+        const bucket = admin.storage().bucket();
+        
+        // List all files in the bundles directory
+        const [files] = await bucket.getFiles({
+            prefix: 'bundles/',
+            delimiter: '/'
+        });
+        
+        console.log(`Found ${files.length} files in Storage bundles directory`);
+        
+        // Process the files into bundle information
+        const bundles = files
+            .filter(file => file.name.endsWith('.json'))
+            .map(file => {
+                const filename = file.name.split('/').pop();
+                const name = filename.replace('.json', '');
+                
+                // Parse the filename to extract information
+                // Format is typically: imps_username_trophiesYYYY.json
+                let collection_path = name.replace(/_/g, '/');
+                let year = new Date().getFullYear();
+                
+                // Try to extract year from the filename
+                const yearMatch = name.match(/trophies(\d{4})$/);
+                if (yearMatch && yearMatch[1]) {
+                    year = parseInt(yearMatch[1]);
+                }
+                
+                return {
+                    name: name,
+                    path: `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(file.name)}?alt=media`,
+                    size: formatFileSize(file.metadata.size),
+                    available: true,
+                    last_updated: file.metadata.updated,
+                    collection_path: collection_path,
+                    year: year
+                };
+            });
+        
+        if (bundles.length > 0) {
+            console.log(`Found ${bundles.length} bundles in Storage`);
+            return res.json({
+                success: true,
+                source: 'storage',
+                bundles: bundles
+            });
+        } else {
+            console.log('No JSON bundle files found in Storage');
+            return res.json({
+                success: true,
+                source: 'storage',
+                bundles: []
+            });
+        }
+    } catch (error) {
+        console.error('Error listing bundles:', error);
+        res.status(500).json({
+            success: false,
+            error: error.message
+        });
+    }
+});
+
+
+// Helper function to generate a JWT token for scheduled jobs
+async function generateJWT() {
+    const serviceAccountEmail = functions.config().service_account?.email;
+    const serviceAccountKey = functions.config().service_account?.private_key;
+    
+    if (!serviceAccountEmail || !serviceAccountKey) {
+        throw new Error('Service account credentials not configured');
+    }
+    
+    // Generate a JWT token
+    const jwt = require('jsonwebtoken');
+    const now = Math.floor(Date.now() / 1000);
+    const token = jwt.sign(
+        {
+            iss: serviceAccountEmail,
+            sub: serviceAccountEmail,
+            aud: IMP_TOOLS_API,
+            iat: now,
+            exp: now + 3600, // Token expires in 1 hour
+        },
+        serviceAccountKey,
+        { algorithm: 'RS256' }
+    );
+    return token;
+}
+
+// Helper function to generate and save bundles
+async function generateAndSaveBundles(year = null, authHeader) {
+    try {
+        const currentYear = year || new Date().getFullYear();
+        
+        console.log(`Requesting bundles for year ${currentYear} from Cloud Run API...`);
+        const headers = {'Authorization': `Bearer ${authHeader}`};
+        
+        // Call the Cloud Run API
+        const response = await axios.post(`${IMP_TOOLS_API}/generate-all-bundles`, {
+            year: currentYear,
+            include_bundle_data: true
+        }, { headers });
+
+        if (!response.data.success || !response.data.result || !response.data.result.bundles) {
+            throw new Error('Invalid response from Cloud Run service: ' + JSON.stringify(response.data));
+        }
+
+        const bundleCount = response.data.result.bundles.length;
+        console.log(`Received ${bundleCount} bundles from Cloud Run`);
+        
+        // Process bundles and prepare them for upload
+        const bundles = response.data.result.bundles
+            .filter(bundle => bundle.data) // Skip bundles without data
+            .map(bundle => ({
+                name: bundle.name,
+                filename: `${bundle.name}.json`,
+                content: JSON.stringify(bundle.data, null, 2),
+                document_count: bundle.document_count
+            }));
+        
+        console.log(`Prepared ${bundles.length} bundles for saving`);
+        
+        // Get a reference to the storage bucket
+        const bucket = admin.storage().bucket();
+        
+        // Upload bundles to Firebase Storage
+        let savedCount = 0;
+        for (const bundle of bundles) {
+            try {
+                const filepath = `bundles/${bundle.filename}`;
+                const file = bucket.file(filepath);
+                
+                // Upload the file
+                await file.save(bundle.content, {
+                    metadata: {
+                        contentType: 'application/json',
+                        cacheControl: 'public, max-age=86400' // Cache for 24 hours
+                    }
+                });
+                
+                savedCount++;
+                
+                // Log progress
+                if (savedCount % 5 === 0 || savedCount === bundles.length) {
+                    console.log(`Progress: Saved ${savedCount}/${bundles.length} bundles`);
+                }
+            } catch (error) {
+                console.error(`Error saving bundle ${bundle.name}: ${error.message}`);
+                throw error;
+            }
+        }
+        
+        console.log(`Successfully saved ${savedCount} bundles`);
+        
+        return {
+            success: true,
+            bundlesGenerated: savedCount,
+            message: `Generated and saved ${savedCount} bundles`,
+            bundles: bundles.map(bundle => ({
+                name: bundle.name,
+                path: `/bundles/${bundle.filename}`,
+                size: formatFileSize(bundle.content.length),
+                document_count: bundle.document_count,
+                last_updated: new Date()
+            }))
+        };
+    } catch (error) {
+        console.error('Error in generateAndSaveBundles:', error);
+        throw error;
+    }
+}
+
+// Generate bundles endpoint
+app.post('/api/generate-bundles', verifyAdmin, async (req, res) => {
+    try {
+        const { year } = req.body;
+        const result = await generateAndSaveBundles(year, req.headers.authorization);
+        res.json(result);
+    } catch (error) {
+        console.error('Error generating bundles:', error);
+        res.status(500).json({
+            success: false,
+            error: error.message
+        });
+    }
+});
+
 // Export the Express app as a Firebase Function
 exports.api = functions.https.onRequest(app);
 
-// Admin check endpoint
+// Function to check if user is admin
 exports.checkAdmin = functions.https.onRequest(async (req, res) => {
     try {
-        // Allow OPTIONS requests for CORS
-        if (req.method === 'OPTIONS') {
-            res.set('Access-Control-Allow-Origin', '*');
-            res.set('Access-Control-Allow-Methods', 'GET, POST');
-            res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-            res.status(204).send('');
-            return;
-        }
-
-        // Set CORS headers for the actual request
-        res.set('Access-Control-Allow-Origin', '*');
-        
         const authHeader = req.headers.authorization;
         if (!authHeader || !authHeader.startsWith('Bearer ')) {
-            return res.status(401).json({ error: 'No authentication token provided' });
+            return res.status(401).json({ 
+                success: false,
+                isAdmin: false,
+                message: "No authentication token provided"
+            });
         }
 
         const idToken = authHeader.split('Bearer ')[1];
-        const decodedToken = await admin.auth().verifyIdToken(idToken);
+        const result = await verifyAdminToken(idToken);
         
-        if (decodedToken.admin) {
-            return res.json({ isAdmin: true });
-        } else {
-            return res.json({ isAdmin: false });
-        }
-    } catch (error) {
-        console.error('Error checking admin status:', error);
-        res.status(500).json({ error: 'Failed to check admin status', details: error.message });
-    }
-});
-
-// Generate bundles endpoint
-exports.generateBundles = functions.https.onRequest(async (req, res) => {
-    try {
-        // Verify admin permissions first
-        const authHeader = req.headers.authorization;
-        if (!authHeader || !authHeader.startsWith('Bearer ')) {
-            return res.status(401).json({ error: 'No authentication token provided' });
+        if (!result.success) {
+            return res.status(401).json({
+                success: false,
+                isAdmin: false,
+                message: result.message
+            });
         }
 
-        const idToken = authHeader.split('Bearer ')[1];
-        const decodedToken = await admin.auth().verifyIdToken(idToken);
-        
-        if (!decodedToken.admin) {
-            return res.status(403).json({ error: 'User is not an admin' });
-        }
-
-        // Call the imp_tools API to generate bundles
-        const response = await axios.post(`${IMP_TOOLS_API}/generate-all-bundles`, {
-            year: req.body?.year || new Date().getFullYear()
-        });
-
-        // Return the response from imp_tools
         res.json({
             success: true,
-            message: 'Bundles generated successfully',
-            data: response.data
+            isAdmin: result.isAdmin,
+            message: result.message
         });
     } catch (error) {
-        console.error('Error generating bundles:', error);
-        res.status(500).json({ 
-            error: 'Failed to generate bundles', 
-            details: error.response?.data || error.message
+        console.error('Error in checkAdmin endpoint:', error);
+        res.status(401).json({
+            success: false,
+            isAdmin: false,
+            message: "Invalid authentication token"
         });
     }
 });
 
-// // Scheduled function to generate bundles daily
-// exports.scheduledGenerateBundles = functions.pubsub.schedule('0 0 * * *')
-//     .timeZone('America/New_York')
-//     .onRun(async (context) => {
-//         try {
-//             console.log('Starting scheduled bundle generation');
+// Scheduled function to generate bundles daily
+exports.scheduledGenerateBundles = functions.pubsub.schedule('0 0 * * *')
+    .timeZone('America/New_York')
+    .onRun(async (context) => {
+        try {
+            const authHeader = await generateJWT();
+            console.log('Starting scheduled bundle generation');
+            const year = new Date().getFullYear();
             
-//             // Call the imp_tools API to generate bundles
-//             const response = await axios.post(`${IMP_TOOLS_API}/generate-all-bundles`, {
-//                 year: new Date().getFullYear()
-//             });
+            // Generate bundles using the shared function
+            const result = await generateAndSaveBundles(year, authHeader);
             
-//             console.log('Bundles generated successfully:', response.data);
-            
-//             return null;
-//         } catch (error) {
-//             console.error('Error in scheduled bundle generation:', error);
-//             throw error; // This will trigger retries based on the retry_count in firebase.json
-//         }
-//     }); 
+            console.log(`Scheduled bundle generation completed: ${result.message}`);
+            return null;
+        } catch (error) {
+            console.error('Error in scheduled bundle generation:', error);
+            throw error; // This will trigger retries based on the retry_count in firebase.json
+        }
+    });

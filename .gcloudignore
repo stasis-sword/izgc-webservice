@@ -31,8 +31,7 @@ ENV/
 .firebase/
 firebase-debug.log
 firebase-debug.*.log
-imp_tools
 
 # Project specific
-imp_tools/service_account.json
-public/bundles/
+service-account-key.json
+public/bundles/**

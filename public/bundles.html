@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Available Firestore Bundles</title>
+    <!-- Firebase SDK -->
+    <script defer src="/__/firebase/10.8.0/firebase-app-compat.js"></script>
+    <script defer src="/__/firebase/10.8.0/firebase-auth-compat.js"></script>
+    <script defer src="/__/firebase/10.8.0/firebase-firestore-compat.js"></script>
+    <script defer src="/__/firebase/10.8.0/firebase-functions-compat.js"></script>
+    <script defer src="/__/firebase/init.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        h1 {
+            color: #333;
+            border-bottom: 1px solid #eee;
+            padding-bottom: 10px;
+        }
+        .bundle-list {
+            list-style-type: none;
+            padding: 0;
+        }
+        .bundle-item {
+            margin: 10px 0;
+            padding: 15px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            background-color: #f9f9f9;
+        }
+        .bundle-name {
+            font-weight: bold;
+            color: #2c3e50;
+        }
+        .bundle-link {
+            display: inline-block;
+            margin-top: 5px;
+            color: #3498db;
+            text-decoration: none;
+        }
+        .bundle-link:hover {
+            text-decoration: underline;
+        }
+        .no-bundles {
+            color: #e74c3c;
+            font-style: italic;
+        }
+        .info {
+            background-color: #f8f9fa;
+            padding: 10px;
+            border-radius: 4px;
+            margin-bottom: 20px;
+        }
+        .loading {
+            color: #666;
+            font-style: italic;
+        }
+        .back-button {
+            display: inline-block;
+            background-color: #4285f4;
+            color: white;
+            padding: 8px 16px;
+            text-decoration: none;
+            border-radius: 4px;
+            margin-top: 20px;
+        }
+        .back-button:hover {
+            background-color: #356ac3;
+        }
+    </style>
+</head>
+<body>
+    <h1>Available Firestore Bundles</h1>
+    
+    <div class="info">
+        <p>This page lists all available Firestore bundles that can be used in your application to load data efficiently.</p>
+    </div>
+    
+    <div id="bundle-container">
+        <p class="loading">Loading bundles...</p>
+    </div>
+    
+    <a href="/" class="back-button">← Back to Home</a>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', function() {
+            const bundleContainer = document.getElementById('bundle-container');
+            
+            // Function to load bundles from the API
+            async function loadBundleList() {
+                try {
+                    // Get the current user's ID token
+                    const user = firebase.auth().currentUser;
+                    if (!user) {
+                        throw new Error('Please sign in to view bundles');
+                    }
+                    const idToken = await user.getIdToken();
+                    
+                    const response = await fetch('/api/list-bundles', {
+                        headers: {
+                            'Authorization': `Bearer ${idToken}`
+                        }
+                    });
+                    
+                    if (!response.ok) {
+                        if (response.status === 401) {
+                            throw new Error('Authentication failed. Please sign in again.');
+                        }
+                        throw new Error(`Failed to fetch bundles: ${response.status}`);
+                    }
+                    
+                    const result = await response.json();
+                    if (!result.success) {
+                        throw new Error(result.error || 'Failed to load bundles');
+                    }
+                    
+                    if (!result.bundles || result.bundles.length === 0) {
+                        showNoBundles();
+                        return;
+                    }
+                    
+                    displayBundles(result.bundles);
+                } catch (error) {
+                    console.error('Error loading bundles:', error);
+                    showError(error.message);
+                }
+            }
+            
+            function displayBundles(bundles) {
+                const bundleList = document.createElement('ul');
+                bundleList.className = 'bundle-list';
+                
+                bundles.forEach(bundle => {
+                    const bundleItem = document.createElement('li');
+                    bundleItem.className = 'bundle-item';
+                    
+                    const lastUpdated = new Date(bundle.last_updated).toLocaleString();
+                    
+                    bundleItem.innerHTML = `
+                        <div class="bundle-info">
+                            <div class="bundle-name">${bundle.name}</div>
+                            <div class="bundle-meta">
+                                <span class="bundle-size">${bundle.size}</span>
+                                <span class="bundle-date">Last updated: ${lastUpdated}</span>
+                            </div>
+                        </div>
+                        <div class="bundle-actions">
+                            <a class="bundle-link" href="${bundle.path}" target="_blank">Access Bundle</a>
+                        </div>
+                    `;
+                    
+                    bundleList.appendChild(bundleItem);
+                });
+                
+                bundleContainer.innerHTML = '';
+                bundleContainer.appendChild(bundleList);
+            }
+            
+            function showNoBundles() {
+                bundleContainer.innerHTML = `
+                    <div class="info" style="background-color: #fff3cd; color: #856404;">
+                        <p>No bundles are currently available. If you're an admin, you can generate bundles using the admin panel.</p>
+                    </div>
+                `;
+            }
+            
+            function showError(message) {
+                bundleContainer.innerHTML = `
+                    <div class="error" style="background-color: #f8d7da; color: #721c24;">
+                        <p>Error loading bundles: ${message}</p>
+                    </div>
+                `;
+            }
+            
+            // Load the bundles when the page loads
+            loadBundleList();
+        });
+    </script>
+</body>
+</html> 

@@ -21,16 +21,12 @@
     ],
     "rewrites": [
       {
-        "source": "/check-admin",
-        "function": "checkAdmin"
-      },
-      {
-        "source": "/generate-bundles",
-        "function": "generateBundles"
-      },
-      {
         "source": "/api/**",
         "function": "api"
+      },
+      {
+        "source": "/check-admin",
+        "function": "checkAdmin"
       },
       {
         "source": "**",
@@ -44,10 +40,16 @@
           {
             "key": "Cache-Control",
             "value": "public, max-age=86400"
+          },
+          {
+            "key": "Access-Control-Allow-Origin",
+            "value": "*"
           }
         ]
       }
-    ]
+    ],
+    "cleanUrls": true,
+    "trailingSlash": true
   },
   "scheduler": {
     "jobs": {
