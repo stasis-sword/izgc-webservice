@@ -2,6 +2,15 @@
   "projects": {
     "default": "impzone-trophies"
   },
+  "targets": {
+    "impzone-trophies": {
+      "hosting": {
+        "default": [
+          "impzone-trophies"
+        ]
+      }
+    }
+  },
   "emulators": {
     "functions": {
       "source": ".",
