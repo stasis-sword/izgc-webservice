@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flag Images - IZGC Webservice</title>
+    <!-- Firebase SDK -->
+    <script defer src="/__/firebase/10.8.0/firebase-app-compat.js"></script>
+    <script defer src="/__/firebase/10.8.0/firebase-auth-compat.js"></script>
+    <script defer src="/__/firebase/10.8.0/firebase-firestore-compat.js"></script>
+    <script defer src="/__/firebase/10.8.0/firebase-functions-compat.js"></script>
+    <script defer src="/__/firebase/init.js"></script>
+    <style>
+        body {
+            font-family: Roboto, Helvetica, Arial, sans-serif;
+            background: #ECEFF1 url('https://fi.somethingawful.com/images/ddrd-bgYoshi.jpg') center center fixed;
+            background-size: cover;
+            color: rgba(0,0,0,0.87);
+            margin: 0;
+            padding: 0;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .section {
+            background: rgba(255, 255, 255, 0.95);
+            padding: 32px 24px;
+            border-radius: 3px;
+            margin-bottom: 20px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.24);
+        }
+        h1 {
+            color: #ffa100;
+            font-weight: bold;
+            margin: 0 0 16px;
+            font-size: 24px;
+        }
+        h2 {
+            color: #ffa100;
+            font-weight: bold;
+            margin: 16px 0;
+            font-size: 18px;
+        }
+        p {
+            line-height: 140%;
+            margin: 16px 0;
+            font-size: 14px;
+        }
+        .info {
+            background-color: #f8f9fa;
+            padding: 10px;
+            border-radius: 4px;
+            margin-bottom: 20px;
+        }
+        .flags-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+            gap: 20px;
+            margin-top: 20px;
+        }
+        .flag-item {
+            background: rgba(249, 249, 249, 0.95);
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 10px;
+            text-align: center;
+            transition: transform 0.2s, box-shadow 0.2s;
+            width: 270px;
+            margin: 0 auto;
+            position: relative;
+        }
+        .flag-item:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+        }
+        .flag-image {
+            width: 250px;
+            height: 100px;
+            object-fit: contain;
+            border-radius: 4px;
+            margin-bottom: 8px;
+            background: white;
+            padding: 5px;
+            display: block;
+            margin-left: auto;
+            margin-right: auto;
+        }
+        .flag-hover {
+            display: none;
+            position: absolute;
+            left: 10px;
+            right: 10px;
+            top: 10px;
+            background: rgba(0,0,0,0.75);
+            color: #fff;
+            font-size: 13px;
+            padding: 8px 10px;
+            border-radius: 4px;
+            line-height: 1.25;
+            pointer-events: none;
+        }
+        .flag-item:hover .flag-hover {
+            display: block;
+        }
+        .loading {
+            color: #666;
+            font-style: italic;
+            text-align: center;
+            padding: 20px;
+        }
+        .error {
+            background-color: #f8d7da;
+            color: #721c24;
+            padding: 15px;
+            border-radius: 4px;
+            margin: 20px 0;
+        }
+        .empty {
+            background-color: #fff3cd;
+            color: #856404;
+            padding: 15px;
+            border-radius: 4px;
+            margin: 20px 0;
+        }
+        .back-button {
+            display: inline-block;
+            background-color: #039be5;
+            color: white;
+            padding: 12px 24px;
+            text-decoration: none;
+            border-radius: 4px;
+            margin-top: 20px;
+            border: none;
+            cursor: pointer;
+        }
+        .back-button:hover {
+            background-color: #0288d1;
+        }
+        .last-updated {
+            color: #666;
+            font-size: 12px;
+            margin-top: 10px;
+        }
+        @media (max-width: 600px) {
+            .container {
+                padding: 10px;
+            }
+            .section {
+                padding: 16px;
+            }
+            .flags-grid {
+                grid-template-columns: 1fr;
+                gap: 15px;
+            }
+            .flag-item {
+                width: 100%;
+                max-width: 270px;
+            }
+            body {
+                border-top: 16px solid #ffa100;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="section">
+            <h1>Imp Zone Flags</h1>
+            
+            <div id="flag-container">
+                <p class="loading">Loading flags...</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', function() {
+            const flagContainer = document.getElementById('flag-container');
+            const FLAGS_CACHE_KEY = 'izgc_flags_cache_v1';
+            const FLAGS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes client-side cache
+            
+            function escapeHtml(str) {
+                return String(str)
+                    .replaceAll('&', '&amp;')
+                    .replaceAll('<', '&lt;')
+                    .replaceAll('>', '&gt;')
+                    .replaceAll('"', '&quot;')
+                    .replaceAll("'", '&#39;');
+            }
+            
+            // Function to format date
+            function formatDate(timestamp) {
+                if (!timestamp) return 'Unknown';
+                const date = timestamp.toDate ? timestamp.toDate() : new Date(timestamp);
+                return date.toLocaleString();
+            }
+            
+            // Function to load flags from the API
+            async function loadFlags() {
+                const cachedPayload = getCachedFlags();
+                if (cachedPayload) {
+                    displayFlags(cachedPayload.flags, cachedPayload.last_updated);
+                    return;
+                }
+
+                try {
+                    const response = await fetch('/api/flags');
+                    
+                    if (!response.ok) {
+                        throw new Error(`Failed to fetch flags: ${response.status}`);
+                    }
+                    
+                    const result = await response.json();
+                    
+                    if (!result.success) {
+                        throw new Error(result.error || 'Failed to load flags');
+                    }
+                    
+                    if (!result.flags || result.flags.length === 0) {
+                        showEmpty();
+                        return;
+                    }
+
+                    setCachedFlags({
+                        flags: result.flags,
+                        last_updated: result.last_updated
+                    });
+                    displayFlags(result.flags, result.last_updated);
+                } catch (error) {
+                    console.error('Error loading flags:', error);
+
+                    // If network/API fails, try stale local cache as a graceful fallback.
+                    const staleCachedPayload = getCachedFlags(true);
+                    if (staleCachedPayload) {
+                        displayFlags(staleCachedPayload.flags, staleCachedPayload.last_updated);
+                        return;
+                    }
+
+                    showError(error.message);
+                }
+            }
+
+            function getCachedFlags(allowStale = false) {
+                try {
+                    const raw = localStorage.getItem(FLAGS_CACHE_KEY);
+                    if (!raw) return null;
+
+                    const parsed = JSON.parse(raw);
+                    if (!parsed || !Array.isArray(parsed.flags) || !parsed.cached_at) return null;
+
+                    const ageMs = Date.now() - parsed.cached_at;
+                    if (!allowStale && ageMs > FLAGS_CACHE_TTL_MS) return null;
+                    return parsed;
+                } catch (error) {
+                    console.warn('Failed to read flags cache:', error);
+                    return null;
+                }
+            }
+
+            function setCachedFlags(payload) {
+                try {
+                    const value = {
+                        flags: payload.flags || [],
+                        last_updated: payload.last_updated || null,
+                        cached_at: Date.now()
+                    };
+                    localStorage.setItem(FLAGS_CACHE_KEY, JSON.stringify(value));
+                } catch (error) {
+                    console.warn('Failed to write flags cache:', error);
+                }
+            }
+            
+            function displayFlags(flags, lastUpdated) {
+                const flagsGrid = document.createElement('div');
+                flagsGrid.className = 'flags-grid';
+                
+                flags.forEach(flag => {
+                    const flagItem = document.createElement('div');
+                    flagItem.className = 'flag-item';
+                    
+                    // Expected: { name: string, by: string, image_url: string }
+                    const flagCreator = flag.by || '';
+                    const imageUrl = flag.image_url || flag.url || flag.image || flag.src;
+                    
+                    if (!imageUrl) {
+                        console.warn('Flag missing image URL:', flag);
+                        return;
+                    }
+                    
+                    const escapedCreator = escapeHtml(flagCreator || 'Unknown creator');
+
+                    flagItem.innerHTML = `
+                        <img
+                            class="flag-image"
+                            src="${imageUrl}"
+                            alt="Flag image"
+                            onerror="this.style.display='none'; var hover=this.parentElement.querySelector('.flag-hover'); if(hover){ hover.textContent='Image failed to load'; hover.style.display='block'; }"
+                        >
+                        <div class="flag-hover">Flag by: ${escapedCreator}</div>
+                    `;
+                    
+                    flagsGrid.appendChild(flagItem);
+                });
+                
+                const updateInfo = lastUpdated 
+                    ? `<div class="last-updated">Last updated: ${formatDate(lastUpdated)}</div>`
+                    : '';
+                
+                flagContainer.innerHTML = `
+                    <div>
+                        <h2>Total Flags: ${flags.length}</h2>
+                        ${updateInfo}
+                    </div>
+                `;
+                flagContainer.appendChild(flagsGrid);
+            }
+            
+            function showEmpty() {
+                flagContainer.innerHTML = `
+                    <div class="empty">
+                        <p>No flags are currently available. Flags are automatically fetched once per day from the Python API.</p>
+                        <p>If this is the first time running, flags will appear after the scheduled fetch completes.</p>
+                    </div>
+                `;
+            }
+            
+            function showError(message) {
+                flagContainer.innerHTML = `
+                    <div class="error">
+                        <p>Error loading flags: ${message}</p>
+                        <p>Please try refreshing the page later.</p>
+                    </div>
+                `;
+            }
+            
+            // Load the flags when the page loads
+            loadFlags();
+        });
+    </script>
+</body>
+</html>
+
