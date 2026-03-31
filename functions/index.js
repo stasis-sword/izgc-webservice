@@ -32,8 +32,22 @@ function getConfig() {
     }
 }
 
-const IMP_TOOLS_API = getConfig().imp_tools?.api;
-const PROJECT_ID = getConfig().project?.id;
+function getImpToolsApi() {
+    return getConfig().imp_tools?.api;
+}
+
+// Cloud Run ID token audiences must be the service root URL (scheme + host), not a path.
+function getImpToolsAudience() {
+    const impToolsApi = getImpToolsApi();
+    if (!impToolsApi) return null;
+    try {
+        const parsed = new URL(impToolsApi);
+        return parsed.origin;
+    } catch (error) {
+        console.warn(`Invalid IMP_TOOLS_API URL "${impToolsApi}", using raw value as audience`);
+        return impToolsApi;
+    }
+}
 
 // Helper function to format file size
 function formatFileSize(bytes) {
@@ -273,9 +287,10 @@ async function generateJWT() {
 // This uses Application Default Credentials (ADC) which Firebase Functions provide automatically.
 async function getAccessToken() {
     try {
-        if (!IMP_TOOLS_API) {
+        if (!getImpToolsApi()) {
             throw new Error('External API URL not configured');
         }
+        const impToolsAudience = getImpToolsAudience();
         
         // Use Google Auth Library to get Identity Token
         // Firebase Functions automatically provide Application Default Credentials
@@ -283,10 +298,10 @@ async function getAccessToken() {
         const auth = new GoogleAuth();
         
         // Get an Identity Token client with the Cloud Run service URL as audience
-        const client = await auth.getIdTokenClient(IMP_TOOLS_API);
+        const client = await auth.getIdTokenClient(impToolsAudience);
         
         // Get the Identity Token
-        const idToken = await client.idTokenProvider.fetchIdToken(IMP_TOOLS_API);
+        const idToken = await client.idTokenProvider.fetchIdToken(impToolsAudience);
         
         if (!idToken) {
             throw new Error('Failed to get Identity Token from Google Auth Library');
@@ -312,8 +327,9 @@ async function getAccessTokenFallback() {
     try {
         const config = getConfig();
         const serviceAccountEmail = config.service_account?.email;
+        const impToolsAudience = getImpToolsAudience();
         
-        if (!serviceAccountEmail || !IMP_TOOLS_API) {
+        if (!serviceAccountEmail || !impToolsAudience) {
             throw new Error('Service account email or API URL not configured');
         }
         
@@ -346,7 +362,7 @@ async function getAccessTokenFallback() {
         const identityResponse = await axios.post(
             `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${encodeURIComponent(serviceAccountEmail)}:generateIdToken`,
             {
-                audience: IMP_TOOLS_API, // Cloud Run service URL as audience
+                audience: impToolsAudience, // Cloud Run service URL as audience
                 includeEmail: true
             },
             {
@@ -372,11 +388,12 @@ async function getAccessTokenFallback() {
 // Expected API response: array of flag objects with { name: string, by: string, image_url: string }
 async function fetchAndStoreFlags(authHeader) {
     try {
+        const impToolsApi = getImpToolsApi();
         console.log('Requesting flags from Cloud Run API...');
         const headers = {'Authorization': `Bearer ${authHeader}`};
         
         // Call the Cloud Run API - returns array of flags with name, by, and image_url
-        const response = await axios.get(`${IMP_TOOLS_API}/flags`, { headers });
+        const response = await axios.get(`${impToolsApi}/flags`, { headers });
         
         // API returns array directly
         let flags = [];
@@ -416,13 +433,14 @@ async function fetchAndStoreFlags(authHeader) {
 // Helper function to generate and save bundles
 async function generateAndSaveBundles(year = null, authHeader) {
     try {
+        const impToolsApi = getImpToolsApi();
         const currentYear = year || new Date().getFullYear();
         
         console.log(`Requesting bundles for year ${currentYear} from Cloud Run API...`);
         const headers = {'Authorization': `Bearer ${authHeader}`};
         
         // Call the Cloud Run API
-        const response = await axios.post(`${IMP_TOOLS_API}/generate-all-bundles`, {
+        const response = await axios.post(`${impToolsApi}/generate-all-bundles`, {
             year: currentYear,
             include_bundle_data: true
         }, { headers });
@@ -526,51 +544,101 @@ app.post('/api/refresh-flags', verifyAdmin, async (req, res) => {
     }
 });
 
-// Get flags endpoint - public, proxies directly to external API
+// Get flags endpoint - public, cached server-side (24h) to avoid hammering the external API.
 app.get('/api/flags', async (req, res) => {
+    const FLAGS_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+    const flagsDocRef = admin.firestore().collection('metadata').doc('flags');
+
+    function firestoreTimestampToMs(ts) {
+        if (!ts) return null;
+        if (typeof ts === 'string') {
+            const ms = Date.parse(ts);
+            return Number.isNaN(ms) ? null : ms;
+        }
+        // Firestore Timestamp
+        if (typeof ts.toDate === 'function') return ts.toDate().getTime();
+        // Serialized Timestamp-like object
+        if (typeof ts.seconds === 'number') {
+            return ts.seconds * 1000 + Math.floor((ts.nanoseconds || 0) / 1e6);
+        }
+        return null;
+    }
+
     try {
-        if (!IMP_TOOLS_API) {
+        const cachedSnapshot = await flagsDocRef.get();
+        const cachedData = cachedSnapshot.exists ? cachedSnapshot.data() : null;
+
+        const cachedFlags = cachedData?.flags;
+        const cachedLastUpdatedMs = firestoreTimestampToMs(cachedData?.last_updated);
+
+        const isFreshCache =
+            Array.isArray(cachedFlags) &&
+            cachedLastUpdatedMs &&
+            (Date.now() - cachedLastUpdatedMs) < FLAGS_CACHE_TTL_MS;
+
+        if (isFreshCache) {
+            return res.json({
+                success: true,
+                flags: cachedFlags,
+                last_updated: new Date(cachedLastUpdatedMs).toISOString(),
+                count: cachedFlags.length,
+                cached: true
+            });
+        }
+
+        const impToolsApi = getImpToolsApi();
+        if (!impToolsApi) {
             return res.status(500).json({
                 success: false,
                 error: 'External API URL not configured'
             });
         }
 
-        console.log(`Proxying flags request to ${IMP_TOOLS_API}/flags`);
-        
-        // Get OAuth2 access token for authentication with external API
-        const accessToken = await getAccessToken();
-        const headers = { 'Authorization': `Bearer ${accessToken}` };
-        
-        // Call the external API directly
-        const response = await axios.get(`${IMP_TOOLS_API}/flags`, { headers });
-        
-        // External API returns array directly, wrap it in expected format
-        let flags = [];
-        if (Array.isArray(response.data)) {
-            flags = response.data;
-        } else {
-            // If API returns a different format, try to extract flags
-            flags = response.data.flags || response.data.data || [];
-        }
-        
-        res.json({
+        console.log(`Flags cache missing/expired; refreshing from ${impToolsApi}/flags`);
+        const authHeader = await getAccessToken();
+
+        // fetchAndStoreFlags updates Firestore.
+        await fetchAndStoreFlags(authHeader);
+
+        const freshSnapshot = await flagsDocRef.get();
+        const freshData = freshSnapshot.exists ? freshSnapshot.data() : null;
+
+        const freshFlags = Array.isArray(freshData?.flags) ? freshData.flags : [];
+        const freshLastUpdatedMs = firestoreTimestampToMs(freshData?.last_updated) || Date.now();
+
+        return res.json({
             success: true,
-            flags: flags,
-            last_updated: new Date().toISOString(),
-            count: flags.length
+            flags: freshFlags,
+            last_updated: new Date(freshLastUpdatedMs).toISOString(),
+            count: freshFlags.length,
+            cached: false
         });
     } catch (error) {
-        console.error('Error proxying flags from external API:', error);
-        
-        // Provide helpful error message
-        const errorMessage = error.response 
-            ? `External API error: ${error.response.status} ${error.response.statusText}`
-            : error.message;
-            
-        res.status(error.response?.status || 500).json({
+        console.error('Error loading flags (cache or refresh):', error);
+
+        // If refresh fails, fall back to stale cache if we have it.
+        try {
+            const cachedSnapshot = await flagsDocRef.get();
+            const cachedData = cachedSnapshot.exists ? cachedSnapshot.data() : null;
+            const cachedFlags = cachedData?.flags;
+            if (Array.isArray(cachedFlags) && cachedFlags.length > 0) {
+                const cachedLastUpdatedMs = firestoreTimestampToMs(cachedData?.last_updated) || Date.now();
+                return res.json({
+                    success: true,
+                    flags: cachedFlags,
+                    last_updated: new Date(cachedLastUpdatedMs).toISOString(),
+                    count: cachedFlags.length,
+                    cached: true,
+                    stale: true
+                });
+            }
+        } catch (fallbackError) {
+            console.error('Error using stale flags cache:', fallbackError);
+        }
+
+        res.status(500).json({
             success: false,
-            error: errorMessage
+            error: error.message || 'Failed to load flags'
         });
     }
 });
@@ -579,7 +647,8 @@ app.get('/api/flags', async (req, res) => {
 // Can be used to add more proxy routes as needed
 const proxyToExternalAPI = async (req, res) => {
     try {
-        if (!IMP_TOOLS_API) {
+        const impToolsApi = getImpToolsApi();
+        if (!impToolsApi) {
             return res.status(500).json({
                 success: false,
                 error: 'External API URL not configured'
@@ -588,7 +657,7 @@ const proxyToExternalAPI = async (req, res) => {
 
         // Extract the path after /api
         const apiPath = req.path.replace(/^\/api/, '') || '/';
-        const targetUrl = `${IMP_TOOLS_API}${apiPath}`;
+        const targetUrl = `${impToolsApi}${apiPath}`;
         
         console.log(`Proxying ${req.method} ${req.path} to ${targetUrl}`);
         

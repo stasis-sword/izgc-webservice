@@ -30,7 +30,6 @@
             border-radius: 3px;
             margin-bottom: 20px;
             box-shadow: 0 1px 3px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.24);
-            backdrop-filter: blur(5px);
         }
         h1 {
             color: #ffa100;
@@ -70,7 +69,7 @@
             transition: transform 0.2s, box-shadow 0.2s;
             width: 270px;
             margin: 0 auto;
-            backdrop-filter: blur(3px);
+            position: relative;
         }
         .flag-item:hover {
             transform: translateY(-2px);
@@ -88,11 +87,22 @@
             margin-left: auto;
             margin-right: auto;
         }
-        .flag-name {
-            font-weight: bold;
-            color: #2c3e50;
-            margin-top: 8px;
-            word-break: break-word;
+        .flag-hover {
+            display: none;
+            position: absolute;
+            left: 10px;
+            right: 10px;
+            top: 10px;
+            background: rgba(0,0,0,0.75);
+            color: #fff;
+            font-size: 13px;
+            padding: 8px 10px;
+            border-radius: 4px;
+            line-height: 1.25;
+            pointer-events: none;
+        }
+        .flag-item:hover .flag-hover {
+            display: block;
         }
         .loading {
             color: #666;
@@ -157,23 +167,28 @@
 <body>
     <div class="container">
         <div class="section">
-            <h1>Flag Images</h1>
-            
-            <div class="info">
-                <p>This page displays all available flag images. Flags are automatically updated daily from the Python API.</p>
-            </div>
+            <h1>Imp Zone Flags</h1>
             
             <div id="flag-container">
                 <p class="loading">Loading flags...</p>
             </div>
-            
-            <a href="/" class="back-button">← Back to Home</a>
         </div>
     </div>
 
     <script>
         document.addEventListener('DOMContentLoaded', function() {
             const flagContainer = document.getElementById('flag-container');
+            const FLAGS_CACHE_KEY = 'izgc_flags_cache_v1';
+            const FLAGS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes client-side cache
+            
+            function escapeHtml(str) {
+                return String(str)
+                    .replaceAll('&', '&amp;')
+                    .replaceAll('<', '&lt;')
+                    .replaceAll('>', '&gt;')
+                    .replaceAll('"', '&quot;')
+                    .replaceAll("'", '&#39;');
+            }
             
             // Function to format date
             function formatDate(timestamp) {
@@ -184,6 +199,12 @@
             
             // Function to load flags from the API
             async function loadFlags() {
+                const cachedPayload = getCachedFlags();
+                if (cachedPayload) {
+                    displayFlags(cachedPayload.flags, cachedPayload.last_updated);
+                    return;
+                }
+
                 try {
                     const response = await fetch('/api/flags');
                     
@@ -201,11 +222,53 @@
                         showEmpty();
                         return;
                     }
-                    
+
+                    setCachedFlags({
+                        flags: result.flags,
+                        last_updated: result.last_updated
+                    });
                     displayFlags(result.flags, result.last_updated);
                 } catch (error) {
                     console.error('Error loading flags:', error);
+
+                    // If network/API fails, try stale local cache as a graceful fallback.
+                    const staleCachedPayload = getCachedFlags(true);
+                    if (staleCachedPayload) {
+                        displayFlags(staleCachedPayload.flags, staleCachedPayload.last_updated);
+                        return;
+                    }
+
                     showError(error.message);
+                }
+            }
+
+            function getCachedFlags(allowStale = false) {
+                try {
+                    const raw = localStorage.getItem(FLAGS_CACHE_KEY);
+                    if (!raw) return null;
+
+                    const parsed = JSON.parse(raw);
+                    if (!parsed || !Array.isArray(parsed.flags) || !parsed.cached_at) return null;
+
+                    const ageMs = Date.now() - parsed.cached_at;
+                    if (!allowStale && ageMs > FLAGS_CACHE_TTL_MS) return null;
+                    return parsed;
+                } catch (error) {
+                    console.warn('Failed to read flags cache:', error);
+                    return null;
+                }
+            }
+
+            function setCachedFlags(payload) {
+                try {
+                    const value = {
+                        flags: payload.flags || [],
+                        last_updated: payload.last_updated || null,
+                        cached_at: Date.now()
+                    };
+                    localStorage.setItem(FLAGS_CACHE_KEY, JSON.stringify(value));
+                } catch (error) {
+                    console.warn('Failed to write flags cache:', error);
                 }
             }
             
@@ -218,7 +281,6 @@
                     flagItem.className = 'flag-item';
                     
                     // Expected: { name: string, by: string, image_url: string }
-                    const flagName = flag.name || 'Unnamed Flag';
                     const flagCreator = flag.by || '';
                     const imageUrl = flag.image_url || flag.url || flag.image || flag.src;
                     
@@ -227,12 +289,16 @@
                         return;
                     }
                     
-                    const creatorText = flagCreator ? `<div style="font-size: 12px; color: #666; margin-top: 4px;">by ${flagCreator}</div>` : '';
-                    
+                    const escapedCreator = escapeHtml(flagCreator || 'Unknown creator');
+
                     flagItem.innerHTML = `
-                        <img class="flag-image" src="${imageUrl}" alt="${flagName}" onerror="this.style.display='none'; this.parentElement.querySelector('.flag-name').textContent='Image failed to load'">
-                        <div class="flag-name">${flagName.replace(/\.(gif|png|jpeg|jpg)$/i, '')}</div>
-                        ${creatorText}
+                        <img
+                            class="flag-image"
+                            src="${imageUrl}"
+                            alt="Flag image"
+                            onerror="this.style.display='none'; var hover=this.parentElement.querySelector('.flag-hover'); if(hover){ hover.textContent='Image failed to load'; hover.style.display='block'; }"
+                        >
+                        <div class="flag-hover">Flag by: ${escapedCreator}</div>
                     `;
                     
                     flagsGrid.appendChild(flagItem);
